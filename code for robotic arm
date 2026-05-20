@@ -1,0 +1,146 @@
+#include <WiFi.h>
+#include <WebSocketsServer.h>
+#include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
+
+// ==========================================
+// 1. WI-FI & NETWORK SETTINGS
+// ==========================================
+const char* ssid     = "Ammu";
+const char* password = "ammukanna";
+
+// Define your Static IP parameters here
+IPAddress local_IP(10,223,97,172); // The IP you want the ESP32 to have
+IPAddress gateway(10,223,97,60);    // Your router's IP address
+IPAddress subnet(255, 255, 255, 0);   // Subnet mask
+// IPAddress primaryDNS(8, 8, 8, 8);  // Optional DNS, usually not needed for local WebSockets
+
+// ==========================================
+// 2. HARDWARE & WEBSOCKET CONFIGURATION
+// ==========================================
+// Initialize the PCA9685 at the default I2C address (0x40)
+Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver();
+
+// Servo pulse lengths (Tune these for your specific servos)
+#define SERVOMIN  150 // Minimum pulse length count (out of 4096)
+#define SERVOMAX  600 // Maximum pulse length count (out of 4096)
+#define SERVO_FREQ 50 // Analog servos run at ~50 Hz updates
+
+// Start WebSocket server on port 81
+WebSocketsServer webSocket = WebSocketsServer(81);
+
+// Helper function to map degrees (0-180) to PWM pulses
+int angleToPulse(int angle) {
+  // Constrain angle to prevent mechanical binding
+  angle = constrain(angle, 0, 180); 
+  return map(angle, 0, 180, SERVOMIN, SERVOMAX);
+}
+
+// ==========================================
+// 3. WEBSOCKET EVENT HANDLER
+// ==========================================
+void webSocketEvent(uint8_t num, WStype_t type, uint8_t * payload, size_t length) {
+  switch(type) {
+    case WStype_DISCONNECTED:
+      Serial.printf("[%u] Disconnected!\n", num);
+      break;
+      
+    case WStype_CONNECTED:
+      {
+        IPAddress ip = webSocket.remoteIP(num);
+        Serial.printf("[%u] Connected from %d.%d.%d.%d url: %s\n", num, ip[0], ip[1], ip[2], ip[3], payload);
+      }
+      break;
+      
+    case WStype_TEXT:
+      // Expecting text payload in the format "motorIndex:angle" (e.g., "0:90" or "4:180")
+      int motorIndex, angle;
+      
+      // Parse the incoming string
+      if (sscanf((const char *)payload, "%d:%d", &motorIndex, &angle) == 2) {
+        
+        // Ensure motor index is within our targeted 5 motors (0 through 4)
+        if (motorIndex >= 0 && motorIndex <= 4) {
+          Serial.printf("Moving Motor %d to %d degrees\n", motorIndex, angle);
+          
+          // Send the command to the PCA9685
+          pwm.setPWM(motorIndex, 0, angleToPulse(angle));
+        } else {
+          Serial.println("Error: Motor index out of bounds (must be 0-4).");
+        }
+      } else {
+        Serial.println("Error: Invalid payload format. Expected 'motor:angle'");
+      }
+      break;
+      
+    case WStype_BIN:
+    case WStype_ERROR:      
+    case WStype_FRAGMENT_TEXT_START:
+    case WStype_FRAGMENT_BIN_START:
+    case WStype_FRAGMENT:
+    case WStype_FRAGMENT_FIN:
+      break;
+  }
+}
+
+// ==========================================
+// 4. SETUP
+// ==========================================
+// ==========================================
+// 4. SETUP
+// ==========================================
+void setup() {
+  Serial.begin(115200);
+  Serial.println("\nStarting ESP32 Servo Controller...");
+
+  // Setup Static IP BEFORE calling WiFi.begin()
+  if (!WiFi.config(local_IP, gateway, subnet)) {
+    Serial.println("STA Failed to configure Static IP");
+  }
+
+  // Connect to Wi-Fi
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  
+  Serial.println("\nWiFi Connected!");
+  Serial.print("ESP32 IP Address: ");
+  Serial.println(WiFi.localIP());
+
+  // Initialize PCA9685
+  pwm.begin();
+  pwm.setOscillatorFrequency(27000000); 
+  pwm.setPWMFreq(SERVO_FREQ);
+  delay(10); 
+
+  // Initialize WebSocket Server
+  webSocket.begin();
+  webSocket.onEvent(webSocketEvent);
+  Serial.println("WebSocket Server started on port 81.");
+  
+  // --- UPDATED STARTUP POSITIONS ---
+  
+  // Move Motors 0, 1, and 2 to 60 degrees
+  for (int i = 0; i <= 2; i++) {
+    pwm.setPWM(i, 0, angleToPulse(60));
+    delay(100); 
+  }
+
+  // Move Motors 3 and 4 to 90 degrees
+  for (int i = 3; i <= 4; i++) {
+    pwm.setPWM(i, 0, angleToPulse(90));
+    delay(100);
+  }
+  
+  Serial.println("Servos initialized to default positions.");
+}
+// ==========================================
+// 5. MAIN LOOP
+// ==========================================
+void loop() {
+  // Keep the WebSocket server running and listening for incoming messages
+  webSocket.loop();
+}
